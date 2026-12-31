@@ -243,6 +243,9 @@ pub struct Engine {
     /// ("boss": b o s s, while key_states keeps b o s like the C++ engine)
     raw_keys: Vec<u32>,
     state_index: i32,
+    /// `key_states` / `raw_keys` are not the keys of the current word (it was backspaced
+    /// into): giving them back would delete text, so the word is left as it shows.
+    keys_lost: bool,
 
     temp_disable_key: bool,
     is_correct: bool,
@@ -285,6 +288,7 @@ impl Engine {
             key_states: [0; MAX_BUFF],
             raw_keys: Vec::new(),
             state_index: 0,
+            keys_lost: false,
             temp_disable_key: false,
             is_correct: false,
             is_changed: false,
@@ -420,6 +424,7 @@ impl Engine {
         self.temp_disable_key = false;
         self.state_index = 0;
         self.raw_keys.clear();
+        self.keys_lost = false;
         self.has_handled_macro = false;
         self.has_handle_quick_consonant = false;
         self.long_word_helper.clear();
@@ -727,6 +732,8 @@ impl Engine {
             let n = data.len().min(MAX_BUFF);
             self.typing_word[..n].copy_from_slice(&data[..n]);
             self.index = n as i32;
+            // still the keys of this word only if nothing but spaces came after it
+            self.keys_lost |= self.state_index == 0 || self.has_handled_macro;
         }
     }
 
@@ -1136,6 +1143,9 @@ impl Engine {
                             self.hook.code = Code::WillProcess;
                             if self.chr(ii) == KEY_U {
                                 self.set_tw(ii, KEY_W as u32 | caps);
+                                // the second w only undid the first: a restore must not
+                                // bring it back ("ww " must show "w ")
+                                self.state_index = (self.state_index - 1).max(0);
                             } else if self.chr(ii) == KEY_O {
                                 self.hook.code = Code::Restore;
                                 self.set_tw(ii, KEY_O as u32 | caps);
@@ -1420,6 +1430,9 @@ impl Engine {
     /// The current word is not Vietnamese: give back the keys as typed, if an option asks
     /// for it. An English word gets all its keys back ("boss", not "bos").
     fn restore_word(&mut self, code: Code) -> bool {
+        if self.keys_lost {
+            return false;
+        }
         if self.s.restore_english && self.typed_english_word() {
             let n = self.raw_keys.len().min(MAX_BUFF);
             self.key_states[..n].copy_from_slice(&self.raw_keys[..n]);
@@ -1447,7 +1460,7 @@ impl Engine {
     /// rest of the word as typed. False (nothing to undo) if the word shows as typed.
     pub fn undo_word(&mut self) -> bool {
         let n = self.raw_keys.len().min(MAX_BUFF) as i32;
-        if self.index == 0 || n == 0 {
+        if self.index == 0 || n == 0 || self.keys_lost {
             return false;
         }
         let raw = self.raw_keys.clone();
@@ -1617,7 +1630,12 @@ impl Engine {
                 self.start_new_session();
                 self.spelling_on = self.s.check_spelling;
                 } else if self.hook.code == Code::ReplaceMacro || self.has_handle_quick_consonant {
+                // the next word starts clean (the counts above are still to be sent)
                 self.index = 0;
+                self.temp_disable_key = false;
+                self.state_index = 0;
+                self.raw_keys.clear();
+                self.keys_lost = false;
             }
 
             if self.s.use_macro {
@@ -1692,10 +1710,14 @@ impl Engine {
                     self.restore_last_typing_state();
                 }
             } else {
-                if self.state_index > 0 {
-                    self.state_index -= 1;
-                }
-                self.raw_keys.pop();
+                // the last key goes with the last character only if it typed just that one
+                // ("việt": t does, but then ệ took three keys)
+                let last = self.tw(self.index - 1);
+                let key = self.raw_keys.pop();
+                self.state_index = (self.state_index - 1).max(0);
+                self.keys_lost |= key != Some(last)
+                    || self.raw_keys.len() as i32 != self.state_index
+                    || self.key_states[self.state_index as usize] != last;
                 if self.index > 0 {
                     self.index -= 1;
                     if let Some(prev) = self.long_word_helper.pop() {
@@ -1762,7 +1784,10 @@ impl Engine {
 
             if self.hook.code == Code::Restore {
                 self.insert_key(data, is_caps, true);
-                self.state_index -= 1;
+                // the key that undid a mark is on screen once; "waw" -> "uaw" lost none
+                if self.state_index > self.index {
+                    self.state_index -= 1;
+                }
             }
 
             self.update_macro_key(data, caps_bit);
@@ -1789,6 +1814,7 @@ impl Engine {
                 self.temp_disable_key = false;
                 self.state_index = 0;
                 self.raw_keys.clear();
+                self.keys_lost = false;
                 self.hook.ext_code = 3;
                 self.special_char.push(data as u32 | caps_bit);
             }

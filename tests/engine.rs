@@ -243,6 +243,41 @@ fn english_words_typed_with_telex_come_back() {
 }
 
 #[test]
+fn double_w_stays_one_w_after_restore() {
+    let s = Settings { restore_if_wrong_spelling: true, restore_english: true, ..Settings::default() };
+    let t = |input: &str| type_with(&mut Engine::new(s.clone()), input);
+    for (keys, screen) in [
+        ("ww ", "w "), ("ww,", "w,"), ("WW ", "W "), ("wwin ", "win "), ("wwindow ", "window "), ("tww ", "tw "),
+        ("www ", "ww "), ("ww \x08", "w"), ("w ", "ư "), ("window ", "window "),
+    ] {
+        assert_eq!(t(keys), screen, "{keys:?}");
+    }
+}
+
+#[test]
+fn restore_after_backspacing_into_a_word_loses_nothing() {
+    let s = Settings { restore_if_wrong_spelling: true, restore_english: true, ..Settings::default() };
+    let t = |input: &str| type_with(&mut Engine::new(s.clone()), input);
+    for (keys, screen) in [
+        ("xin,\x08z ", "xinz "), ("xin a\x08\x08z ", "xinz "), ("w,\x08w ", "w "), ("vieejt\x08\x08z ", "viz "),
+        ("waw ", "uaw "), // the undone w is on screen as u: nothing to drop
+        // the keys are still known: restored as before
+        ("viet \x08z ", "vietz "), ("gooe\x08d ", "good "), ("good \x08\x08d ", "good "),
+    ] {
+        assert_eq!(t(keys), screen, "{keys:?}");
+    }
+}
+
+#[test]
+fn word_after_a_macro_and_punctuation_starts_clean() {
+    let s = Settings { restore_if_wrong_spelling: true, ..Settings::default() };
+    let t = |input: &str| type_with(&mut macro_engine(s.clone(), &[("btw", "by the way")]), input);
+    assert_eq!(t("btw,zz,"), "by the way,zz,");
+    assert_eq!(t("btw,chaof "), "by the way,chào ");
+    assert_eq!(t("btw,ww "), "by the way,w ");
+}
+
+#[test]
 fn undo_word_gives_the_keys_back() {
     let mut e = Engine::new(Settings::default());
     assert_eq!(type_with(&mut e, "vieejt"), "việt");
